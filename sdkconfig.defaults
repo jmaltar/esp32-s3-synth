@@ -17,3 +17,6 @@ CONFIG_FREERTOS_HZ=1000
 
 # 240 MHz — more headroom for synth processing
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# Optimization -O2 (the ESP-IDF default is -Og)
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

@@ -12,6 +12,11 @@
 
 static const char *TAG = "synth";
 
+// Mono samples rendered by one call of the synthesizer, and stereo frames
+// written to I2S by one iteration of the audio task.
+constexpr std::size_t block_length{16};
+using SynthVoice = FMVoice<block_length>;
+
 // ---- PCM5102A I2S GPIOs ------------------------------------------------------
 static constexpr gpio_num_t I2S_BCK  = GPIO_NUM_4;
 static constexpr gpio_num_t I2S_LRCK = GPIO_NUM_5;
@@ -64,16 +69,22 @@ static void i2s_init(void)
 } */
 
 // ---- Audio task --------------------------------------------------------------
-// Stack MUST be large (32KB): adsr_init() calls adsr_to_ll<2048> which puts a
-// LinkedList<float,2048> (~14KB) on the stack during Synth construction.
+// The synthesizer is a static object of this task and not a global object.
+// With the submitted version of the engine its construction took about 18 kB
+// of stack, since the table of the first ADSR_LI envelope was rendered with
+// large temporaries; the present engine renders it with less than 200 bytes.
+// The object is still constructed here: a global object would be constructed
+// before app_main, on the start-up stack,
+// which is much smaller. This task has a stack of 32 kB (see app_main).
 static void audio_task(void *)
 {
-    // Construct synth here — safe with 32KB stack.
-    // auto *synth = new Synth<SimpleVoice<buffer_length>>{sample_rate};
-    auto *synth = new Synth<FMVoice<buffer_length>>{sample_rate};
+    // A static object inside the function: it is constructed when the task
+    // gets here for the first time, i.e., on the stack of this task, and it
+    // takes no memory from the heap.
+    static Synth<SynthVoice> synth;
     ESP_LOGI(TAG, "Synth ready");
 
-    static int16_t buf[buffer_length * 2];  // BL*2 stereo int16 samples
+    static int16_t buf[block_length * 2];   // block_length stereo frames, interleaved
 
     /* CCOUNT callback timing (experiment — uncomment to enable)
     uint32_t cb_min   = UINT32_MAX;
@@ -87,14 +98,14 @@ static void audio_task(void *)
         // Drain all pending note events before rendering the next block.
         NoteEvent ev;
         while (xQueueReceive(s_note_queue, &ev, 0) == pdTRUE) {
-            if (ev.on) synth->note_on(ev.note, ev.velocity);
-            else       synth->note_off(ev.note);
+            if (ev.on) synth.note_on(ev.note, ev.velocity);
+            else       synth.note_off(ev.note);
         }
 
         /* CCOUNT timing (experiment — uncomment to enable)
         uint32_t t0 = get_ccount();
         */
-        (*synth)(buf);
+        synth(buf);
         /* CCOUNT timing (experiment — uncomment to enable)
         uint32_t elapsed = get_ccount() - t0;
         if (elapsed < cb_min) cb_min = elapsed;
@@ -176,7 +187,8 @@ extern "C" void app_main(void)
     i2s_init();
     // audio_task → Core 1, priority 10: must never be preempted mid-block.
     // usb_midi_task → Core 0, priority 5: MIDI latency of a few ms is acceptable.
-    // Stack 32768: adsr_init() puts a LinkedList<float,2048> (~14KB) on the stack.
+    // Stack 32768: chosen for the submitted version of the engine, whose
+    // construction took about 18 kB of stack (see audio_task); not reduced since.
     xTaskCreatePinnedToCore(audio_task,    "audio",    32768, NULL, 10, NULL, 1);
     xTaskCreatePinnedToCore(usb_midi_task, "usb_midi",  4096, NULL,  5, NULL, 0);
 }
